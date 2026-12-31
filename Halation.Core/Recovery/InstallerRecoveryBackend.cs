@@ -44,6 +44,7 @@ public sealed class InstallerRecoveryBackend : IRecoveryBackend
         var warnings = new List<string>();
         var files = new List<RecoveredFile>();
         var findings = new List<Finding>();
+        var electron = new List<BundledElectron>();
         var budget = new DecompilationBudget();
 
         // No dependency manifest arrives with a loose payload, so assemblies are separated from
@@ -70,8 +71,8 @@ public sealed class InstallerRecoveryBackend : IRecoveryBackend
                 }
 
                 var found = Read(
-                    installer, blob, format, files, findings, warnings, budget, ref ownership,
-                    cancellationToken);
+                    installer, blob, format, files, findings, electron, warnings, budget,
+                    ref ownership, cancellationToken);
 
                 // Counts payloads that actually held source, not every blob we looked at.
                 // Most of them are installer plugins and the uninstaller, and saying an
@@ -90,6 +91,7 @@ public sealed class InstallerRecoveryBackend : IRecoveryBackend
         {
             Files = files,
             Findings = AssemblyInspector.Collapse(findings),
+            Electron = [.. electron.DistinctBy(e => e.Version)],
             Coverage = BuildCoverage(files, considered, payloads, blobs.Count, budget, warnings),
         });
     }
@@ -125,6 +127,7 @@ public sealed class InstallerRecoveryBackend : IRecoveryBackend
         string format,
         List<RecoveredFile> files,
         List<Finding> findings,
+        List<BundledElectron> electron,
         List<string> warnings,
         DecompilationBudget budget,
         ref AssemblyOwnership ownership,
@@ -136,7 +139,7 @@ public sealed class InstallerRecoveryBackend : IRecoveryBackend
                 return ReadAsarPayload(installer, blob, files, warnings, cancellationToken);
 
             case "7z" or "zip":
-                return ReadNestedArchive(installer, blob, files, warnings, cancellationToken);
+                return ReadNestedArchive(installer, blob, files, electron, warnings, cancellationToken);
 
             case "pe":
                 return ReadManagedPayload(
@@ -327,6 +330,7 @@ public sealed class InstallerRecoveryBackend : IRecoveryBackend
         Stream installer,
         NsisArchive.Blob blob,
         List<RecoveredFile> files,
+        List<BundledElectron> electron,
         List<string> warnings,
         CancellationToken cancellationToken)
     {
@@ -407,9 +411,67 @@ public sealed class InstallerRecoveryBackend : IRecoveryBackend
                     + "read. It is most likely a native application, which cannot be "
                     + "decompiled to anything analysable.");
             }
+            else if (!ReadElectron(archive, electron, cancellationToken))
+            {
+                warnings.Add(ElectronRecoveryBackend.ElectronVersionUnknown);
+            }
 
             return considered;
         }
+    }
+
+    /// <summary>
+    /// Ceiling on a launcher read out of an installer. Twice the largest one measured.
+    /// </summary>
+    private const long MaxLauncherBytes = 512L * 1024 * 1024;
+
+    /// <summary>
+    /// Reads the Electron version from the launcher packed beside the asar.
+    /// </summary>
+    /// <remarks>
+    /// Streamed through rather than buffered, so the launcher is never held: it is larger than
+    /// everything else in the installer together. Only programs at the archive's own root are
+    /// opened, largest first, because that is where Electron puts the launcher and because each
+    /// one opened costs decompressing it.
+    /// </remarks>
+    private static bool ReadElectron(
+        IArchive archive,
+        List<BundledElectron> electron,
+        CancellationToken cancellationToken)
+    {
+        var launchers = archive.Entries
+            .Where(e => !e.IsDirectory
+                        && e.Key is { } key
+                        && key.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                        && !key.Contains('/')
+                        && !key.Contains('\\')
+                        && e.Size <= MaxLauncherBytes)
+            .OrderByDescending(e => e.Size)
+            .Take(2)
+            .ToList();
+
+        foreach (var launcher in launchers)
+        {
+            try
+            {
+                using var stream = launcher.OpenEntryStream();
+
+                if (ElectronRuntime.Read(stream, launcher.Key!, MaxLauncherBytes, cancellationToken)
+                    is { } found)
+                {
+                    electron.Add(found);
+                    return true;
+                }
+            }
+            catch (InvalidDataException) { }
+            catch (IOException) { }
+            catch (NotSupportedException)
+            {
+                // SharpCompress raises this for codecs it does not implement.
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

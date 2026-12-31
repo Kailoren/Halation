@@ -80,15 +80,18 @@ public static class RuleFamily
 
         "MAL" =>
             "Things with few honest uses in ordinary software, such as "
-            + "reading saved browser passwords, session cookies or cryptocurrency wallets. These "
-            + "are the only checks that can advise against installing on their own, which is why "
-            + "they are written to be certain rather than suggestive.",
+            + "reading saved browser passwords, session cookies or cryptocurrency wallets. Apart "
+            + "from a dependency on record as malware, these are the only checks that can advise "
+            + "against installing on their own, which is why they are written to be certain "
+            + "rather than suggestive.",
 
         "DEP" =>
             "Published advisories against the exact package versions this "
             + "application ships, matched at the moment of the scan rather than from a bundled "
             + "list. Says nothing about how the application uses the package, so a flaw listed "
-            + "here may or may not be reachable in this program.",
+            + "here may or may not be reachable in this program. VC-DEP-002 is the exception: it "
+            + "means the release itself is on record as malware, and it advises against "
+            + "installing.",
 
         "PKG" =>
             "What ended up in the release that should not have: debug symbols, source "

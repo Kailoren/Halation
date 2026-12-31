@@ -465,6 +465,173 @@ public class DependencyInventoryTests
         Assert.Contains(result.Notes, n => n.Contains("ranges", StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// A project with a complete lock file had every package checked and was then told its
+    /// package.json had none. Above as well as beside, for workspaces.
+    /// </summary>
+    [Theory]
+    [InlineData("package.json", "package-lock.json")]
+    [InlineData("package.json", "bun.lock")]
+    [InlineData("packages/ui/package.json", "pnpm-lock.yaml")]
+    [InlineData("web/package.json", "web/yarn.lock")]
+    public void ManifestCoveredByALockFile_IsNotUnresolved(string manifest, string lockFile) =>
+        Assert.Empty(Extract(
+            (manifest, """{ "dependencies": { "lodash": "^4.17.0" } }"""),
+            (lockFile, "{}")).Unresolved);
+
+    /// <summary>A lock file answers for its own folder and below, in its own language.</summary>
+    [Theory]
+    [InlineData("web/package.json", "api/package-lock.json")]
+    [InlineData("package.json", "web/package-lock.json")]
+    [InlineData("package.json", "uv.lock")]
+    public void LockFileElsewhere_DoesNotCoverAManifest(string manifest, string lockFile) =>
+        Assert.Equal([manifest], Extract(
+            (manifest, """{ "dependencies": { "lodash": "^4.17.0" } }"""),
+            (lockFile, "{}")).Unresolved);
+
+    /// <summary>
+    /// create-next-app pins the framework exactly, so with no lock file it is still the one
+    /// package whose version is certain. The ranges beside it stay unresolved.
+    /// </summary>
+    [Fact]
+    public void ExactPinsInPackageJson_AreReadWithoutALockFile()
+    {
+        var result = Extract(("package.json", """
+            { "dependencies": { "next": "15.0.3", "react": "^18.0.0", "colours": "npm:chalk@5.6.1",
+              "shared": "workspace:*", "partial": "15.0" } }
+            """));
+
+        Assert.Equal(
+            ["npm:chalk@5.6.1", "npm:next@15.0.3"],
+            result.Dependencies.Select(d => d.Coordinate).Order(StringComparer.Ordinal));
+        Assert.Equal(["package.json"], result.Unresolved);
+        Assert.Contains(result.Notes, n => n.Contains("no lock file beside it", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Vortex pins packages it also carries. The copy that is there is the better evidence, and
+    /// having it means nothing was missed.
+    /// </summary>
+    [Fact]
+    public void PinnedPackageThatIsAlsoInstalled_IsReportedWhereItIsInstalled()
+    {
+        var result = Extract(
+            ("package.json", """{ "dependencies": { "ws": "7.5.10" } }"""),
+            ("node_modules/ws/package.json", """{ "name": "ws", "version": "7.5.10" }"""));
+
+        Assert.Equal("node_modules/ws/package.json", Assert.Single(result.Dependencies).DeclaredIn);
+        Assert.DoesNotContain(result.Notes, n => n.Contains("no lock file beside it", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Electron Forge ships package.json as it stands, so a built application still lists the
+    /// tools that built it. Those are worth checking in a project and are not in the application.
+    /// </summary>
+    [Fact]
+    public void DevelopmentPins_CountInAProjectAndNotInABuiltApplication()
+    {
+        RecoveredFile[] files =
+        [
+            new()
+            {
+                RelativePath = "package.json",
+                Content = """{ "dependencies": { "ui": "../ui" }, "devDependencies": { "vite": "6.0.0", "x": "^1.0.0" } }""",
+                Language = SourceLanguage.Json,
+            },
+        ];
+
+        var project = DependencyInventory.Extract(files);
+        Assert.Equal("npm:vite@6.0.0", Assert.Single(project.Dependencies).Coordinate);
+        Assert.Equal(["package.json"], project.Unresolved);
+
+        var application = DependencyInventory.Extract(files, built: true);
+        Assert.Empty(application.Dependencies);
+        Assert.Empty(application.Unresolved);
+    }
+
+    [Fact]
+    public void DotNetProjectFile_IsReadForItsPackages()
+    {
+        var result = Extract(("src/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <ItemGroup>
+                <PackageReference Include="Newtonsoft.Json" Version="12.0.1" />
+                <PackageReference Include="Exact" Version="[2.1.0]" />
+                <PackageReference Include="Nested"><Version>3.0.0</Version></PackageReference>
+                <PackageReference Include="Central" />
+                <PackageReference Include="Floating" Version="4.*" />
+                <PackageReference Include="Property" Version="$(SomeVersion)" />
+              </ItemGroup>
+            </Project>
+            """));
+
+        Assert.Equal(
+            ["NuGet:Exact@2.1.0", "NuGet:Nested@3.0.0", "NuGet:Newtonsoft.Json@12.0.1"],
+            result.Dependencies.Select(d => d.Coordinate).Order(StringComparer.Ordinal));
+        Assert.Equal(["src/App.csproj"], result.Unresolved);
+    }
+
+    /// <summary>
+    /// Where a project keeps every version in one place, the project files name none of them.
+    /// </summary>
+    [Fact]
+    public void CentralPackageVersions_AreRead()
+    {
+        var result = Extract(
+            ("Directory.Packages.props", """
+                <Project><ItemGroup><PackageVersion Include="Newtonsoft.Json" Version="12.0.1" /></ItemGroup></Project>
+                """),
+            ("src/App.csproj", """
+                <Project><ItemGroup><PackageReference Include="Newtonsoft.Json" /></ItemGroup></Project>
+                """));
+
+        Assert.Equal("NuGet:Newtonsoft.Json@12.0.1", Assert.Single(result.Dependencies).Coordinate);
+        Assert.Empty(result.Unresolved);
+    }
+
+    /// <summary>
+    /// A project file is somebody else's input. One that declares entities is refused rather
+    /// than expanded, and the refusal is reported.
+    /// </summary>
+    [Fact]
+    public void ProjectFileWithADoctype_IsRefused()
+    {
+        var result = Extract(("App.csproj", """
+            <!DOCTYPE x [<!ENTITY a SYSTEM "file:///c:/windows/win.ini">]>
+            <Project><ItemGroup><PackageReference Include="X" Version="1.0.0" /></ItemGroup></Project>
+            """));
+
+        Assert.Empty(result.Dependencies);
+        Assert.Contains(result.Notes, n => n.Contains("not valid XML", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("requirements.txt", "requests>=2.0\nflask==3.0.0\n", true)]
+    [InlineData("requirements.txt", "flask\n", true)]
+    [InlineData("requirements.txt", "# notes\nflask==3.0.0 ; python_version > '3.8'\n-r other.txt\n", false)]
+    [InlineData("pyproject.toml", "[project]\nname = \"a\"\ndependencies = [\n  \"flask>=3\",\n]\n", true)]
+    [InlineData("pyproject.toml", "[project]\nname = \"a\"\ndependencies = []\n", false)]
+    [InlineData("pyproject.toml", "[tool.poetry.dependencies]\npython = \"^3.12\"\nflask = \"^3\"\n", true)]
+    [InlineData("pyproject.toml", "[tool.poetry.dependencies]\npython = \"^3.12\"\n\n[tool.black]\nline-length = 88\n", false)]
+    [InlineData("pyproject.toml", "[tool.ruff]\nline-length = 88\n", false)]
+    public void PythonManifest_SaysWhenItLeavesVersionsOpen(string name, string content, bool open) =>
+        Assert.Equal(open ? [name] : [], Extract((name, content)).Unresolved);
+
+    /// <summary>
+    /// No file in a packaged application names Electron, so it arrives from the launcher and is
+    /// looked up under the name npm gives it.
+    /// </summary>
+    [Fact]
+    public void BundledElectron_IsADependency()
+    {
+        var result = DependencyInventory.Extract([], [new BundledElectron("33.2.1", "130.0.6723.137", "App.exe")]);
+
+        var electron = Assert.Single(result.Dependencies);
+        Assert.Equal("npm:electron@33.2.1", electron.Coordinate);
+        Assert.True(electron.IsElectron);
+        Assert.Contains(result.Notes, n => n.Contains("Chromium 130.0.6723.137", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void LockFileBesidePackageJson_ResolvesTheVersions()
     {

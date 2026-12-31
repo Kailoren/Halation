@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml;
 
 using Halation.Core.Recovery;
 
@@ -22,16 +23,21 @@ public sealed record DependencyRef
     public required string DeclaredIn { get; init; }
 
     /// <summary>
-    /// True when this is the .NET runtime the application carries inside itself, rather than
-    /// a package it referenced.
+    /// True when this is the runtime the application carries inside itself, .NET or Electron,
+    /// rather than a package it referenced.
     /// </summary>
     /// <remarks>
-    /// Looked up exactly like a package, because NuGet publishes the runtime as one and OSV
-    /// answers for it by that name. What differs is the fix. Nobody can bump the runtime in a
-    /// package reference: it is whichever patch the SDK that built the application bundled, so
-    /// a finding against it has to give advice about the build rather than about a package.
+    /// Looked up exactly like a package, because NuGet and npm publish the runtimes as packages
+    /// and OSV answers for them by those names. What differs is the fix. Nobody can bump the
+    /// .NET runtime in a package reference: it is whichever patch the SDK that built the
+    /// application bundled, so a finding against it has to give advice about the build rather
+    /// than about a package. Electron is a package, but the copy that matters is the one already
+    /// built into the launcher, so its advice is to rebuild as well.
     /// </remarks>
     public bool IsBundledRuntime { get; init; }
+
+    /// <summary>True when the bundled runtime is Electron rather than .NET.</summary>
+    public bool IsElectron => IsBundledRuntime && Ecosystem == "npm";
 
     public string Coordinate => $"{Ecosystem}:{Name}@{Version}";
 }
@@ -85,15 +91,43 @@ public static class DependencyInventory
     /// <summary>Ceiling on packages collected, to bound both memory and lookup batches.</summary>
     private const int MaxDependencies = 5_000;
 
-    public static DependencyInventoryResult Extract(IReadOnlyList<RecoveredFile> files)
+    /// <param name="files">What recovery could read.</param>
+    /// <param name="electron">
+    /// The Electron builds recovery found in the application's launchers, which no file names.
+    /// </param>
+    /// <param name="built">
+    /// Whether the files came out of a built application, where a manifest's development
+    /// dependencies describe the machine that built it rather than anything inside.
+    /// </param>
+    public static DependencyInventoryResult Extract(
+        IReadOnlyList<RecoveredFile> files,
+        IReadOnlyList<BundledElectron>? electron = null,
+        bool built = false)
     {
         ArgumentNullException.ThrowIfNull(files);
 
         var found = new Dictionary<string, DependencyRef>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var runtime in electron ?? [])
+        {
+            var dependency = new DependencyRef
+            {
+                Ecosystem = "npm",
+                Name = "electron",
+                Version = runtime.Version,
+                DeclaredIn = runtime.FoundIn,
+                IsBundledRuntime = true,
+            };
+
+            found.TryAdd(dependency.Coordinate, dependency);
+        }
+
         var unresolved = new List<string>();
         var notes = new List<string>();
         var vendoredLocks = new List<string>();
         var bundled = new List<string>();
+        var locked = LockedFolders.In(files);
+        var pinned = new List<DependencyRef>();
 
         foreach (var file in files)
         {
@@ -136,10 +170,24 @@ public static class DependencyInventory
 
                 // A vendored manifest's ranges are not a gap. Every package it names is itself
                 // sitting in node_modules with its own exact manifest, so counting these
-                // resolved 149 packages and then reported the same 149 as unchecked.
-                if (name.Equals("package.json", StringComparison.OrdinalIgnoreCase)
-                    && !IsVendored(file.RelativePath)
-                    && DeclaresRanges(file.Content))
+                // resolved 149 packages and then reported the same 149 as unchecked. Neither is
+                // a manifest with a lock file over it, which has already answered for it.
+                if (IsVendored(file.RelativePath)
+                    || Declarations.In(name, file.Content, built) is not { } declared
+                    || locked.Cover(file.RelativePath, declared.Ecosystem))
+                {
+                    continue;
+                }
+
+                pinned.AddRange(declared.Exact.Select(pin => new DependencyRef
+                {
+                    Ecosystem = declared.Ecosystem,
+                    Name = pin.Name,
+                    Version = pin.Version,
+                    DeclaredIn = file.RelativePath,
+                }));
+
+                if (declared.HasRanges)
                 {
                     unresolved.Add(file.RelativePath);
                 }
@@ -148,6 +196,14 @@ public static class DependencyInventory
             {
                 notes.Add($"{file.RelativePath} is not valid JSON and was skipped.");
             }
+            catch (XmlException)
+            {
+                notes.Add($"{file.RelativePath} is not valid XML and was skipped.");
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                notes.Add($"{file.RelativePath} took too long to read, so the packages it names were not checked.");
+            }
         }
 
         if (unresolved.Count > 0 && found.Count == 0)
@@ -155,6 +211,20 @@ public static class DependencyInventory
             notes.Add(
                 "Only version ranges were found, with no lock file to say what actually "
                 + "shipped, so no dependency could be checked.");
+        }
+
+        // Added last, so a package that is also present in its own right is reported where it is
+        // rather than where it was asked for.
+        var fromProjectFiles = pinned.Count(pin => found.TryAdd(pin.Coordinate, pin));
+
+        // An exact pin with no lock file says what one package resolved to and nothing about what
+        // that package brought with it, which is usually the longer list.
+        if (fromProjectFiles > 0)
+        {
+            notes.Add(
+                "Some packages were read from a project file that pins them exactly, with no lock "
+                + "file beside it. The packages those bring in with them are not named anywhere, "
+                + "so they were not checked.");
         }
 
         // Dropping these is a call about what counts as evidence rather than something the
@@ -184,6 +254,16 @@ public static class DependencyInventory
             notes.Add(
                 "Any dependency moved out of the archive at build time, by asarUnpack or "
                 + "similar, was not seen and is not included in this list.");
+        }
+
+        // The advisories that exist for Electron are about Electron. The browser inside it has far
+        // more, published by Google against Chromium versions, and no package database lists them.
+        foreach (var runtime in electron ?? [])
+        {
+            notes.Add(
+                $"Electron {runtime.Version} is built on Chromium {runtime.ChromiumVersion}. "
+                + "Published flaws in Electron were checked, but flaws in Chromium itself are not "
+                + "listed there, so an old Chromium can have known holes this report does not show.");
         }
 
         // Named rather than counted. "Some libraries are bundled" is a sentence a reader cannot
@@ -218,6 +298,7 @@ public static class DependencyInventory
     [
         "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pipfile.lock", "poetry.lock",
         "composer.lock", "cargo.lock", "gemfile.lock", "gradle.lockfile", "go.sum",
+        "npm-shrinkwrap.json", "bun.lock", "uv.lock", "pdm.lock",
     ];
 
     /// <summary>
@@ -232,7 +313,7 @@ public static class DependencyInventory
             var n when n.EndsWith(".deps.json", StringComparison.Ordinal) =>
                 ReadDotNetDeps(file),
             "packages.lock.json" => ReadNuGetLock(file),
-            "package-lock.json" => ReadNpmLock(file),
+            "package-lock.json" or "npm-shrinkwrap.json" => ReadNpmLock(file),
             "package.json" => ReadVendoredPackage(file),
             "requirements.txt" => ReadRequirements(file),
 
@@ -242,9 +323,11 @@ public static class DependencyInventory
             "pipfile.lock" => ReadPipfileLock(file),
             "yarn.lock" => ReadYarnLock(file),
             "pnpm-lock.yaml" => ReadPnpmLock(file),
+            "bun.lock" => ReadBunLock(file),
+            "uv.lock" => ReadUvLock(file),
             "go.sum" => ReadGoSum(file),
             "cargo.lock" => ReadTomlPackages(file, "crates.io"),
-            "poetry.lock" => ReadTomlPackages(file, "PyPI"),
+            "poetry.lock" or "pdm.lock" => ReadTomlPackages(file, "PyPI"),
             "composer.lock" => ReadComposerLock(file),
             "gemfile.lock" => ReadGemfileLock(file),
             "gradle.lockfile" => ReadGradleLock(file),
@@ -479,6 +562,117 @@ public static class DependencyInventory
                 Version = version,
                 DeclaredIn = file.RelativePath,
             };
+        }
+    }
+
+    /// <summary>
+    /// Trailing commas and comments, which Bun writes and strict JSON refuses.
+    /// </summary>
+    private static readonly JsonDocumentOptions RelaxedJson = new()
+    {
+        AllowTrailingCommas = true,
+        CommentHandling = JsonCommentHandling.Skip,
+    };
+
+    /// <summary>
+    /// Reads a Bun lock file, the text format that replaced <c>bun.lockb</c>.
+    /// </summary>
+    /// <remarks>
+    /// Each entry is an array that opens with <c>name@version</c>. That is used rather than the
+    /// key it sits under, because the key is an install path (<c>execa/cross-spawn</c>) and, for
+    /// an aliased package, is a name of the project's own choosing. Anything resolved to a
+    /// workspace, a folder or a git reference has no version there to check.
+    /// </remarks>
+    private static IEnumerable<DependencyRef> ReadBunLock(RecoveredFile file)
+    {
+        using var document = JsonDocument.Parse(file.Content, RelaxedJson);
+
+        if (document.RootElement.ValueKind != JsonValueKind.Object
+            || !document.RootElement.TryGetProperty("packages", out var packages)
+            || packages.ValueKind != JsonValueKind.Object)
+        {
+            yield break;
+        }
+
+        foreach (var entry in packages.EnumerateObject())
+        {
+            if (entry.Value.ValueKind != JsonValueKind.Array
+                || entry.Value.GetArrayLength() == 0
+                || entry.Value[0].ValueKind != JsonValueKind.String
+                || entry.Value[0].GetString() is not { } resolved
+                || NpmNameOf(resolved) is not { } name
+                || resolved[(name.Length + 1)..] is not { Length: > 0 } version
+                || !IsExactVersion(version))
+            {
+                continue;
+            }
+
+            yield return new DependencyRef
+            {
+                Ecosystem = "npm",
+                Name = name,
+                Version = version,
+                DeclaredIn = file.RelativePath,
+            };
+        }
+    }
+
+    /// <summary>
+    /// Reads a uv lock file.
+    /// </summary>
+    /// <remarks>
+    /// The same tables Poetry writes, with one difference that needs its own reader: the project
+    /// itself is listed among its dependencies, marked <c>source = { virtual = "." }</c>. Asking
+    /// PyPI about that would look up a stranger's package that happens to share the name, so only
+    /// entries that came from PyPI are kept.
+    /// </remarks>
+    private static IEnumerable<DependencyRef> ReadUvLock(RecoveredFile file)
+    {
+        string? name = null;
+        string? version = null;
+        var published = false;
+        var inPackage = false;
+
+        foreach (var raw in file.Content.Split('\n').Append("[end]"))
+        {
+            var line = raw.Trim();
+
+            if (line.StartsWith('['))
+            {
+                if (published && name is { Length: > 0 } && version is { Length: > 0 })
+                {
+                    yield return new DependencyRef
+                    {
+                        Ecosystem = "PyPI",
+                        Name = name,
+                        Version = version,
+                        DeclaredIn = file.RelativePath,
+                    };
+                }
+
+                (name, version, published) = (null, null, false);
+                inPackage = line.StartsWith("[[package]]", StringComparison.Ordinal);
+                continue;
+            }
+
+            // Indented lines belong to a list inside the package, and those name other packages.
+            if (!inPackage || raw.Length == 0 || char.IsWhiteSpace(raw[0]))
+            {
+                continue;
+            }
+
+            if (line.StartsWith("name = ", StringComparison.Ordinal))
+            {
+                name = line["name = ".Length..].Trim('"');
+            }
+            else if (line.StartsWith("version = ", StringComparison.Ordinal))
+            {
+                version = line["version = ".Length..].Trim('"');
+            }
+            else if (line.StartsWith("source = ", StringComparison.Ordinal))
+            {
+                published = line.Contains("registry = \"https://pypi.org/", StringComparison.Ordinal);
+            }
         }
     }
 
@@ -918,6 +1112,17 @@ public static class DependencyInventory
                     ? entry.Name[(marker + "node_modules/".Length)..]
                     : entry.Name;
 
+                // A package installed under an alias sits in a folder named after the alias, and
+                // npm records what it really is beside the version. Looked up by folder name,
+                // malware installed as "my-colours": "npm:chalk@5.6.1" was asked about as
+                // my-colours, and came back clean.
+                if (entry.Value.TryGetProperty("name", out var actual)
+                    && actual.ValueKind == JsonValueKind.String
+                    && actual.GetString() is { Length: > 0 } published)
+                {
+                    name = published;
+                }
+
                 yield return new DependencyRef
                 {
                     Ecosystem = "npm",
@@ -1010,31 +1215,6 @@ public static class DependencyInventory
                 };
             }
         }
-    }
-
-    /// <summary>True when a package.json pins nothing exactly, which is the normal case.</summary>
-    private static bool DeclaresRanges(string content)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(content);
-
-            foreach (var section in new[] { "dependencies", "devDependencies" })
-            {
-                if (document.RootElement.TryGetProperty(section, out var element)
-                    && element.ValueKind == JsonValueKind.Object
-                    && element.EnumerateObject().Any())
-                {
-                    return true;
-                }
-            }
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-
-        return false;
     }
 
     private static readonly Regex PinnedRequirement = new(

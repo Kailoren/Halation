@@ -105,7 +105,10 @@ public sealed class Scanner
 
         progress?.Report(new ScanProgress(ScanStage.CheckingDependencies, "Checking dependencies"));
 
-        var dependencies = DependencyInventory.Extract(recovery.Files);
+        var dependencies = DependencyInventory.Extract(
+                recovery.Files,
+                recovery.Electron,
+                built: artifact.Kind is not (ArtifactKind.SourceTree or ArtifactKind.Archive));
         var lookup = await CheckDependenciesAsync(dependencies, options, cancellationToken)
             .ConfigureAwait(false);
 
@@ -140,6 +143,10 @@ public sealed class Scanner
             // the developer's severity would open it with a leaked key they cannot act on and
             // bury the thing that actually reaches their machine.
             .OrderByDescending(f => f.SeverityFor(options.Audience))
+
+            // A finding that says not to install it is what the reader has to see first. Two
+            // criticals are not equal when one is a flaw and the other is malware.
+            .ThenByDescending(f => f.IsBlocking)
             .ThenBy(f => f.Category)
             .ThenBy(f => f.RuleId, StringComparer.Ordinal)
             .ToList();
@@ -483,13 +490,13 @@ public sealed class Scanner
                 ? $", and {dependencies.Unresolved.Count - 5} more"
                 : "";
 
-            var (subject, naming) = dependencies.Unresolved.Count == 1
-                ? ("One manifest declares", "it names")
-                : ($"{dependencies.Unresolved.Count} manifests declare", "they name");
+            var (subject, beside) = dependencies.Unresolved.Count == 1
+                ? ("One manifest gives", "beside it")
+                : ($"{dependencies.Unresolved.Count} manifests give", "beside them");
 
             limitations.Add(
-                $"{subject} only version ranges with no lock file, so the dependencies "
-                + $"{naming} could not be checked: {shown}{rest}");
+                $"{subject} version ranges with no lock file {beside}, so which versions were "
+                + $"installed is not known and those dependencies could not be checked: {shown}{rest}");
         }
 
         return limitations.Count == coverage.ChecksNotPossible.Count

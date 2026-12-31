@@ -130,6 +130,12 @@ public sealed record RecoveryResult
     /// </summary>
     public IReadOnlyList<Finding> Findings { get; init; } = [];
 
+    /// <summary>
+    /// The Electron builds the application runs on, for the dependency check. No recovered file
+    /// names them, so recovery has to say.
+    /// </summary>
+    public IReadOnlyList<BundledElectron> Electron { get; init; } = [];
+
     public static RecoveryResult Empty(string basis, params string[] checksNotPossible) => new()
     {
         Files = [],

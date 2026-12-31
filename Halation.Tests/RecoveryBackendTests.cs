@@ -231,6 +231,116 @@ public class RecoveryBackendTests : IDisposable
         Assert.DoesNotContain(result.Files, f => f.RelativePath.StartsWith(".git/"));
     }
 
+    /// <summary>
+    /// The exception to skipping .git. A command in its settings is worth reporting, and nothing
+    /// else in that file is, least of all the token in the remote address: whatever is recovered
+    /// can be sent to a model by the deep pass.
+    /// </summary>
+    [Fact]
+    public async Task Source_GitConfigThatRunsACommand_KeepsThatLineAndNothingElse()
+    {
+        var project = At("planted");
+        Directory.CreateDirectory(Path.Combine(project, ".git"));
+        File.WriteAllText(
+            Path.Combine(project, ".git", "config"),
+            "[remote \"origin\"]\n\turl = https://x:ghp_notarealtoken@github.com/a/b\n[core]\n\tfsmonitor = ./run.sh\n");
+
+        var result = await RecoverAsync(new SourceRecoveryBackend(), project);
+
+        var config = Assert.Single(result.Files);
+        Assert.Equal("\n\n\n\tfsmonitor = ./run.sh\n", config.Content);
+        Assert.Equal(100, result.Coverage.Percent);
+    }
+
+    // ---- Which Electron it is ----------------------------------------------
+
+    private const string UserAgent = "Mozilla/5.0 Chrome/130.0.6723.137 Electron/33.2.1 Safari/537.36\0";
+
+    /// <summary>
+    /// The version has to be found wherever it lands, including across the join between two
+    /// reads. A launcher is over 200 MB and is never in memory at once.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5_000)]
+    [InlineData((1024 * 1024) - 30)]
+    [InlineData((1024 * 1024) - 12)]
+    [InlineData((3 * 1024 * 1024) + 7)]
+    public void ElectronVersion_IsReadWhereverItSits(int offset)
+    {
+        var launcher = new byte[offset + 2_000_000];
+        System.Text.Encoding.ASCII.GetBytes(UserAgent).CopyTo(launcher, offset);
+
+        var found = ElectronRuntime.Read(new MemoryStream(launcher), "App.exe", long.MaxValue);
+
+        Assert.Equal(new BundledElectron("33.2.1", "130.0.6723.137", "App.exe"), found);
+    }
+
+    [Theory]
+    [InlineData("nothing of the kind")]
+    [InlineData("Usage: see Electron/33.2.1 for details\0")]
+    [InlineData("Chrome/130.0.6723.137 Electron/latest \0")]
+    [InlineData("Chrome/ Electron/33.2.1 \0")]
+    public void ElectronVersion_IsNotGuessedAt(string text) =>
+        Assert.Null(ElectronRuntime.Read(
+            new MemoryStream(System.Text.Encoding.ASCII.GetBytes(text)), "App.exe", long.MaxValue));
+
+    /// <summary>
+    /// Updaters keep each version in a folder of its own, with only the updater at the top, so
+    /// the launcher has to be found from the asar.
+    /// </summary>
+    [Fact]
+    public async Task Electron_InstalledAppDirectory_ReportsWhichElectron()
+    {
+        var home = Path.Combine(At("Updated"), "app-1.0.2");
+        Directory.CreateDirectory(Path.Combine(home, "resources"));
+        File.WriteAllBytes(
+            Path.Combine(home, "resources", "app.asar"), AsarBuilder.Build(("main.js", "1")));
+        File.WriteAllText(Path.Combine(home, "App.exe"), UserAgent);
+        File.WriteAllText(Path.Combine(At("Updated"), "Update.exe"), "updater");
+
+        var result = await RecoverAsync(new ElectronRecoveryBackend(), At("Updated"));
+
+        Assert.Equal(
+            new BundledElectron("33.2.1", "130.0.6723.137", "app-1.0.2/App.exe"),
+            Assert.Single(result.Electron));
+        Assert.DoesNotContain(ElectronRecoveryBackend.ElectronVersionUnknown, result.Coverage.ChecksNotPossible);
+    }
+
+    /// <summary>
+    /// Said out loud when it cannot be read. A dependency list without the browser in it looks
+    /// complete, and the browser is the largest thing there.
+    /// </summary>
+    [Fact]
+    public async Task Electron_LauncherWithoutAVersion_IsReportedAsUnchecked()
+    {
+        var app = At("Stripped");
+        Directory.CreateDirectory(Path.Combine(app, "resources"));
+        File.WriteAllBytes(
+            Path.Combine(app, "resources", "app.asar"), AsarBuilder.Build(("main.js", "1")));
+        File.WriteAllText(Path.Combine(app, "App.exe"), "no version here");
+
+        var result = await RecoverAsync(new ElectronRecoveryBackend(), app);
+
+        Assert.Empty(result.Electron);
+        Assert.Contains(ElectronRecoveryBackend.ElectronVersionUnknown, result.Coverage.ChecksNotPossible);
+    }
+
+    [Fact]
+    public async Task Electron_ZippedApp_ReportsWhichElectron()
+    {
+        var zip = At("versioned.zip");
+        using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+        {
+            WriteBytes(archive, "MyApp/resources/app.asar", AsarBuilder.Build(("main.js", "1")));
+            Write(archive, "MyApp/MyApp.exe", UserAgent);
+        }
+
+        var result = await RecoverAsync(new ElectronRecoveryBackend(), zip);
+
+        Assert.Equal("33.2.1", Assert.Single(result.Electron).Version);
+    }
+
     [Fact]
     public async Task Source_ZippedProject_IsRead()
     {

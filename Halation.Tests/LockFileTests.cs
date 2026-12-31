@@ -351,4 +351,88 @@ public class LockFileTests
     [InlineData("gradle.lockfile", "=\n:::\n")]
     public void A_malformed_lock_file_yields_nothing_rather_than_failing(string name, string content) =>
         Assert.Empty(Read(name, content));
+
+    // ---- Bun and uv ----------------------------------------------------------
+
+    /// <summary>
+    /// Bun writes trailing commas, keys nested installs by path, and keys an alias by the
+    /// alias. The name to look up is the one inside the array every time.
+    /// </summary>
+    [Fact]
+    public void BunLock_reads_the_resolved_name_and_version()
+    {
+        var found = Read("bun.lock", """
+            {
+              "lockfileVersion": 1,
+              "workspaces": { "": { "name": "app", "dependencies": { "keyv": "^6.0.0", }, }, },
+              "packages": {
+                "keyv": ["keyv@6.0.0", "", {}, "sha512-x"],
+                "execa/cross-spawn": ["cross-spawn@7.0.6", "", {}, "sha512-x"],
+                "my-colours": ["chalk@5.6.1", "", {}, "sha512-x"],
+                "@scope/pkg": ["@scope/pkg@1.2.3", "", {}, "sha512-x"],
+                "local": ["local@workspace:packages/local"],
+              },
+            }
+            """);
+
+        Assert.Equal(
+            ["@scope/pkg@1.2.3", "chalk@5.6.1", "cross-spawn@7.0.6", "keyv@6.0.0"],
+            found.Select(d => $"{d.Name}@{d.Version}").Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// uv lists the project beside its dependencies. Looking that up on PyPI would report on
+    /// whoever else used the name.
+    /// </summary>
+    [Fact]
+    public void UvLock_reads_published_packages_and_not_the_project()
+    {
+        var found = Read("uv.lock", """
+            version = 1
+            requires-python = ">=3.12"
+
+            [[package]]
+            name = "my-app"
+            version = "0.1.0"
+            source = { virtual = "." }
+            dependencies = [
+                { name = "litellm" },
+            ]
+
+            [package.metadata]
+            requires-dist = [{ name = "litellm", specifier = ">=1.40" }]
+
+            [[package]]
+            name = "litellm"
+            version = "1.40.0"
+            source = { registry = "https://pypi.org/simple" }
+            dependencies = [
+                { name = "aiohttp" },
+            ]
+
+            [[package]]
+            name = "in-house"
+            version = "2.0.0"
+            source = { git = "https://example.test/in-house?rev=1#abc" }
+            """);
+
+        var package = Assert.Single(found);
+        Assert.Equal("PyPI:litellm@1.40.0", package.Coordinate);
+    }
+
+    [Fact]
+    public void NpmShrinkwrap_reads_like_a_lock_file() =>
+        Assert.Equal("npm:keyv@6.0.0", Assert.Single(Read("npm-shrinkwrap.json", """
+            {"lockfileVersion": 3, "packages": {"node_modules/keyv": {"version": "6.0.0"}}}
+            """)).Coordinate);
+
+    /// <summary>
+    /// An alias hides what was installed. Asked about by folder name, a malicious chalk came
+    /// back as a package nobody has ever heard of, which reads as clean.
+    /// </summary>
+    [Fact]
+    public void NpmLock_looks_up_an_aliased_package_by_its_real_name() =>
+        Assert.Equal("npm:chalk@5.6.1", Assert.Single(Read("package-lock.json", """
+            {"lockfileVersion": 3, "packages": {"node_modules/my-colours": {"name": "chalk", "version": "5.6.1"}}}
+            """)).Coordinate);
 }

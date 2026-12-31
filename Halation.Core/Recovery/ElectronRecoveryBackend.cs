@@ -36,10 +36,14 @@ public sealed class ElectronRecoveryBackend : IRecoveryBackend
             }
         }
 
+        var electron = new List<BundledElectron>();
+        var findings = InspectLaunchers(artifact, electron, warnings, cancellationToken);
+
         return Task.FromResult(new RecoveryResult
         {
             Files = files,
-            Findings = SignatureFindings(artifact, warnings, cancellationToken),
+            Findings = findings,
+            Electron = [.. electron.DistinctBy(e => e.Version)],
             Coverage = new CoverageReport
             {
                 Percent = considered == 0
@@ -56,7 +60,8 @@ public sealed class ElectronRecoveryBackend : IRecoveryBackend
     }
 
     /// <summary>
-    /// Whether the application's own launcher is signed.
+    /// What the application's own launcher says about itself: whether it is signed, and which
+    /// Electron it is.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -76,13 +81,28 @@ public sealed class ElectronRecoveryBackend : IRecoveryBackend
     /// no launcher to ask about.
     /// </para>
     /// </remarks>
-    private static IReadOnlyList<Finding> SignatureFindings(
+    private static IReadOnlyList<Finding> InspectLaunchers(
         ArtifactDescriptor artifact,
+        List<BundledElectron> electron,
         List<string> warnings,
         CancellationToken cancellationToken)
     {
         if (artifact.IsDirectory)
         {
+            foreach (var launcher in LaunchersBesideResources(artifact.Path))
+            {
+                ReadElectron(
+                    launcher,
+                    Path.GetRelativePath(artifact.Path, launcher).Replace('\\', '/'),
+                    electron,
+                    cancellationToken);
+            }
+
+            if (electron.Count == 0)
+            {
+                warnings.Add(ElectronVersionUnknown);
+            }
+
             try
             {
                 return Directory
@@ -103,9 +123,79 @@ public sealed class ElectronRecoveryBackend : IRecoveryBackend
             }
         }
 
-        return artifact.Kind == ArtifactKind.ElectronApp
-            ? ZippedLauncherFindings(artifact, warnings, cancellationToken)
-            : [];
+        if (artifact.Kind != ArtifactKind.ElectronApp)
+        {
+            return [];
+        }
+
+        var findings = ZippedLauncherFindings(artifact, electron, warnings, cancellationToken);
+
+        if (electron.Count == 0)
+        {
+            warnings.Add(ElectronVersionUnknown);
+        }
+
+        return findings;
+    }
+
+    /// <summary>
+    /// Said when no launcher gave its version, because the alternative is a dependency list that
+    /// looks complete and leaves out the largest thing in the application.
+    /// </summary>
+    internal const string ElectronVersionUnknown =
+        "Which version of Electron this application is built on could not be read, so published "
+        + "flaws in Electron itself were not checked.";
+
+    /// <summary>
+    /// The executables beside a <c>resources</c> folder holding an asar, wherever it sits.
+    /// </summary>
+    /// <remarks>
+    /// Found from the asar rather than taken from the top of the folder, because updaters keep
+    /// each version in a directory of its own: the program is at <c>app-1.0.9275/Discord.exe</c>
+    /// and the top holds nothing but the updater.
+    /// </remarks>
+    private static IEnumerable<string> LaunchersBesideResources(string root)
+    {
+        var homes = FindAsarFiles(root)
+            .Select(asar => new FileInfo(asar).Directory)
+            .Where(directory => directory?.Name.Equals("resources", StringComparison.OrdinalIgnoreCase) == true)
+            .Select(directory => directory!.Parent?.FullName)
+            .OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var launchers = new List<string>();
+
+        foreach (var home in homes)
+        {
+            try
+            {
+                launchers.AddRange(Directory.EnumerateFiles(home, "*.exe", SearchOption.TopDirectoryOnly));
+            }
+            catch (UnauthorizedAccessException) { }
+            catch (IOException) { }
+        }
+
+        return launchers.Take(MaxLaunchers);
+    }
+
+    private static void ReadElectron(
+        string launcher,
+        string label,
+        List<BundledElectron> electron,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var stream = File.OpenRead(launcher);
+
+            if (ElectronRuntime.Read(stream, label, MaxLauncherBytes, cancellationToken) is { } found)
+            {
+                electron.Add(found);
+            }
+        }
+        catch (UnauthorizedAccessException) { }
+        catch (IOException) { }
     }
 
     /// <summary>How many executables beside the asar are worth asking about.</summary>
@@ -134,6 +224,7 @@ public sealed class ElectronRecoveryBackend : IRecoveryBackend
     /// </remarks>
     private static IReadOnlyList<Finding> ZippedLauncherFindings(
         ArtifactDescriptor artifact,
+        List<BundledElectron> electron,
         List<string> warnings,
         CancellationToken cancellationToken)
     {
@@ -185,6 +276,9 @@ public sealed class ElectronRecoveryBackend : IRecoveryBackend
 
                         continue;
                     }
+
+                    ReadElectron(
+                        temporary, entry.FullName.Replace('\\', '/'), electron, cancellationToken);
 
                     if (ExecutableSignature.Check(temporary, entry.FullName.Replace('\\', '/'))
                         is { } finding)

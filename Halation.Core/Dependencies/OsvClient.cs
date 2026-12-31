@@ -243,7 +243,38 @@ public sealed class OsvClient(HttpClient http) : IDisposable
             DatabaseSeverity = ReadDatabaseSeverity(record),
             FixedVersions = ReadFixedVersions(record),
             Published = ReadTimestamp(record, "published"),
+            ReferencedCve = ReadReferencedCve(record),
+            Withdrawn = ReadString(record, "withdrawn") is { Length: > 0 },
         };
+    }
+
+    private const string NvdDetail = "https://nvd.nist.gov/vuln/detail/CVE-";
+
+    /// <summary>
+    /// The one CVE an advisory cites as its NVD entry, or null when it cites none or several.
+    /// </summary>
+    /// <remarks>
+    /// Only links the publisher typed as an advisory count. A write-up linked as further reading
+    /// can be about any CVE, and several NVD links leave no way to say which one is this.
+    /// </remarks>
+    private static string? ReadReferencedCve(JsonElement record)
+    {
+        if (!record.TryGetProperty("references", out var references)
+            || references.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        var cited = references.EnumerateArray()
+            .Where(r => string.Equals(ReadString(r, "type"), "ADVISORY", StringComparison.OrdinalIgnoreCase))
+            .Select(r => ReadString(r, "url"))
+            .Where(url => url?.StartsWith(NvdDetail, StringComparison.OrdinalIgnoreCase) == true)
+            .Select(url => url!["https://nvd.nist.gov/vuln/detail/".Length..].TrimEnd('/').ToUpperInvariant())
+            .Distinct(StringComparer.Ordinal)
+            .Take(2)
+            .ToList();
+
+        return cited.Count == 1 ? cited[0] : null;
     }
 
     /// <summary>

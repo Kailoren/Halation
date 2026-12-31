@@ -39,8 +39,15 @@ public sealed class SourceRecoveryBackend : IRecoveryBackend
         "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
         "requirements.txt", "pyproject.toml", "poetry.lock", "gemfile.lock",
         "pom.xml", "build.gradle", "composer.lock", "cargo.lock", "go.sum",
-        "gradle.lockfile", "pipfile.lock",
+        "gradle.lockfile", "pipfile.lock", "npm-shrinkwrap.json", "bun.lock", "uv.lock",
+        "pdm.lock", "directory.packages.props",
     ];
+
+    /// <summary>
+    /// .NET project files, which name the packages a project uses and carry no extension the
+    /// language table knows. Read for the dependency check, like the manifests above.
+    /// </summary>
+    private static readonly string[] ProjectExtensions = [".csproj", ".vbproj", ".fsproj"];
 
     public bool CanHandle(ArtifactKind kind) =>
         kind is ArtifactKind.SourceTree
@@ -243,8 +250,14 @@ public sealed class SourceRecoveryBackend : IRecoveryBackend
                 continue;
             }
 
-            if (SafeArchive.DecodeText(bytes) is not { } text)
+            if (SafeArchive.DecodeText(bytes) is not { } decoded)
             {
+                continue;
+            }
+
+            if (Wanted(relative, decoded) is not { } text)
+            {
+                considered--;
                 continue;
             }
 
@@ -280,8 +293,14 @@ public sealed class SourceRecoveryBackend : IRecoveryBackend
                          warnings,
                          cancellationToken: cancellationToken))
             {
-                if (SafeArchive.DecodeText(entry.Content) is not { } text)
+                if (SafeArchive.DecodeText(entry.Content) is not { } decoded)
                 {
+                    continue;
+                }
+
+                if (Wanted(entry.Path, decoded) is not { } text)
+                {
+                    considered--;
                     continue;
                 }
 
@@ -498,12 +517,18 @@ public sealed class SourceRecoveryBackend : IRecoveryBackend
     {
         var name = Path.GetFileName(relativePath);
 
+        if (IsGitConfig(relativePath))
+        {
+            return true;
+        }
+
         if (IsVendored(relativePath))
         {
             return ManifestNames.Contains(name, StringComparer.OrdinalIgnoreCase);
         }
 
-        if (ManifestNames.Contains(name, StringComparer.OrdinalIgnoreCase))
+        if (ManifestNames.Contains(name, StringComparer.OrdinalIgnoreCase)
+            || ProjectExtensions.Contains(Path.GetExtension(name), StringComparer.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -516,6 +541,47 @@ public sealed class SourceRecoveryBackend : IRecoveryBackend
         }
 
         return RecoveredFile.LanguageOf(relativePath) != SourceLanguage.Unknown;
+    }
+
+    /// <summary>
+    /// The one file worth having out of <c>.git</c>, because it can name a command that Git runs
+    /// by itself whenever anything asks for the state of the folder.
+    /// </summary>
+    private static bool IsGitConfig(string relativePath) =>
+        relativePath is ".git/config" || relativePath.EndsWith("/.git/config", StringComparison.Ordinal);
+
+    /// <summary>
+    /// What to keep of a file, or null when nothing in it is wanted.
+    /// </summary>
+    /// <remarks>
+    /// Everything is kept whole except Git's settings, where only the lines that name a command
+    /// survive and the rest are blanked, so line numbers still hold. A remote address with an
+    /// access token in it is common there. It belongs to the person scanning rather than to the
+    /// application, and anything recovered can be sent to a model by the deep pass.
+    /// </remarks>
+    private static string? Wanted(string relativePath, string text)
+    {
+        if (!IsGitConfig(relativePath))
+        {
+            return text;
+        }
+
+        var lines = text.Split('\n');
+        var kept = false;
+
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (lines[i].Contains("fsmonitor", StringComparison.OrdinalIgnoreCase))
+            {
+                kept = true;
+            }
+            else
+            {
+                lines[i] = string.Empty;
+            }
+        }
+
+        return kept ? string.Join('\n', lines) : null;
     }
 
     private static bool IsVendored(string relativePath) =>
