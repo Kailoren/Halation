@@ -173,6 +173,10 @@ public static class CodeSafetyRules
         WeakCipher,
         InsecureRandomForSecurity,
         ArchiveExtractionWithoutPathCheck,
+        UnverifiedToken,
+        RequestPathReachesFile,
+        RequestAddressIsFetched,
+        ModelMayRunCode,
     ];
 
     private static PatternRule SqlInjection { get; } = new()
@@ -626,5 +630,256 @@ public static class CodeSafetyRules
             [^;\r\n]{0,60}?(?:Path\.Combine|os\.path\.join|path\.join)
             """,
             RegexOptions.IgnoreCase | RegexOptions.IgnorePatternWhitespace),
+    };
+
+    /// <summary>
+    /// A signed token read without checking who signed it.
+    /// </summary>
+    /// <remarks>
+    /// Only the forms that say so outright: the option that switches verification off, the
+    /// algorithm called none, and the function named for not doing it. A plain
+    /// <c>jwt.decode(token)</c> in JavaScript does not verify either, but a browser reading its
+    /// own token's expiry does exactly that and is right to.
+    /// </remarks>
+    private static PatternRule UnverifiedToken { get; } = new()
+    {
+        Id = "VC-CODE-009",
+        Title = "Sign-in token accepted without checking its signature",
+        Severity = Severity.High,
+        UserSeverity = Severity.Medium,
+        Category = FindingCategory.Auth,
+        Description =
+            "A JSON Web Token is decoded with signature checking switched off, or with the "
+            + "algorithm none allowed. The signature is the only thing that shows the server issued "
+            + "the token. Without it anybody can write one that says they are an administrator, and "
+            + "everything read from it is whatever the sender chose.",
+        Remediation =
+            "Verify the token with the key it should be signed by, and name the algorithms you "
+            + "accept: jwt.decode(token, key, algorithms=[\"RS256\"]) in Python, jwt.verify with an "
+            + "algorithms list in Node. If you only need the header to choose a key, read just that "
+            + "with get_unverified_header and verify before using anything else.",
+        UserDescription =
+            "The application checks who you are with a kind of digital pass, and this code reads the "
+            + "pass without checking it is genuine. If that decides who gets in, somebody could "
+            + "write a pass in your name and be treated as you.",
+        UserRemediation = "Avoid keeping anything private in this application until it is fixed.",
+        Pattern = PatternRule.Compile(
+            """
+            (?:["']verify_signature["']\s*:\s*False\b
+            |\bjwt\.decode\s*\([^)\r\n]{0,200}\bverify\s*=\s*False\b
+            |\balgorithms\s*[:=]\s*\[[^\]\r\n]{0,80}["']none["']
+            |\bRequireSignedTokens\s*=\s*false\b
+            |\.ParseUnverified\s*\()
+            """,
+            RegexOptions.IgnorePatternWhitespace),
+        Ignore = (match, context) =>
+            Heuristics.IsInLineComment(context, match.Index)
+            || Heuristics.IsTestOrExampleFile(context.File.RelativePath)
+            || context.TestContent(AlsoVerifiesTokens),
+        Reference = "https://cwe.mitre.org/data/definitions/347.html",
+    };
+
+    /// <summary>
+    /// Whether the same file goes on to verify. Reading a token unverified to learn which key it
+    /// names, then checking it against that key, is the correct way to support several issuers.
+    /// </summary>
+    private static bool AlsoVerifiesTokens(string content) => VerifyingDecode.IsMatch(content);
+
+    private static readonly Regex VerifyingDecode = PatternRule.Compile(
+        """
+        (?:\bjwt\.decode\s*\((?:(?!verify_signature|\bjwt\.|["']none["'])[^;]){0,300}?\balgorithms\s*=\s*\[?\s*["'\w](?!one["'])(?:(?!verify_signature|\bjwt\.)[^;]){0,120}?\)
+        |\bjwt\.Parse(?:WithClaims)?\s*\()
+        """,
+        RegexOptions.IgnorePatternWhitespace);
+
+    /// <summary>What a web framework calls the part of a request its sender wrote.</summary>
+    private const string NodeRequestValue = """\breq(?:uest)?\.(?:params|query|body)\b""";
+
+    /// <inheritdoc cref="NodeRequestValue"/>
+    private const string PythonRequestValue =
+        """\brequest\.(?:args|form|values|json|GET|POST|query_params|path_params)\b""";
+
+    /// <summary>
+    /// A path from a web request handed to the file system.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Path traversal was the most common named mistake in the npm and PyPI advisories rated high
+    /// or critical between September and December 2026, after running out of resources, and
+    /// nothing here looked for it outside archives.
+    /// </para>
+    /// <para>
+    /// Only the direct form, where the request value is written inside the call. A value copied
+    /// to a variable first may have been checked on the way, and following that is the deep
+    /// pass's job. An uploaded file's own name counts as a request value, because the sender
+    /// writes that too and neither Flask nor FastAPI cleans it.
+    /// </para>
+    /// </remarks>
+    private static PatternRule RequestPathReachesFile { get; } = new()
+    {
+        Id = "VC-CODE-010",
+        Title = "File path taken straight from a web request",
+        Severity = Severity.High,
+        UserSeverity = Severity.Medium,
+        Category = FindingCategory.CodeSafety,
+        Description =
+            "A value from a web request, or the name a visitor gave an uploaded file, is used as "
+            + "part of a file path. A name such as ../../.env walks out of the intended folder, so "
+            + "whoever sends it can read, overwrite or delete any file the application can reach. "
+            + "Joining it to a folder first does not help, because the join keeps the dots.",
+        Remediation =
+            "Resolve the finished path and check it is still inside the folder you meant before "
+            + "opening it. For uploads, choose the stored name yourself. Flask has "
+            + "send_from_directory and secure_filename for this, and Express takes a root option in "
+            + "sendFile.",
+        UserDescription =
+            "This application lets whoever is talking to it choose which file it opens, without "
+            + "checking the choice stays in the right folder. Somebody who can reach it could read "
+            + "or replace files it was never meant to share.",
+        UserRemediation =
+            "Do not make this application reachable from the internet, and avoid running it on "
+            + "shared or public networks.",
+        Pattern = PatternRule.Compile(
+            $$"""
+            (?:\b(?:res|resp|response|reply)\.(?:sendFile|download)\s*\([^;\r\n]{0,120}?{{NodeRequestValue}}
+            |\bfs(?:\.promises|p|Promises)?\.(?:readFile|writeFile|appendFile|unlink|rm|createReadStream|createWriteStream|readdir)(?:Sync)?\s*\([^;,\r\n]{0,40}(?:,[^;,\r\n]{0,60}){0,3}?{{NodeRequestValue}}(?=[^,;\r\n]*[,)])
+            |\b(?:send_file|open|FileResponse)\s*\([^;\r\n]{0,80}?{{PythonRequestValue}}
+            |\b(?:os\.path\.join\s*\(|open\s*\(\s*f["'])[^)\r\n]{0,80}?\b(?:file|upload|uploaded|uploaded_file|upload_file|f)\.filename\b
+            |\bPath\.Combine\s*\([^;\r\n]{0,80}?\bRequest\.(?:Query|Form|RouteValues)\b)
+            """,
+            RegexOptions.IgnorePatternWhitespace),
+        Ignore = (match, context) =>
+            Heuristics.IsInLineComment(context, match.Index)
+            || Heuristics.IsTestOrExampleFile(context.File.RelativePath)
+            || CleansThePath(match.Value)
+            || IsWrittenRatherThanNamed(match.Value)
+            || SetsARoot(match, context),
+        Reference = "https://owasp.org/www-community/attacks/Path_Traversal",
+    };
+
+    /// <summary>A call that reduces a path to a bare name, or replaces it, inside the match.</summary>
+    private static bool CleansThePath(string matched) => PathCleaner.IsMatch(matched);
+
+    private static readonly Regex PathCleaner = PatternRule.Compile(
+        """(?:basename|secure_filename|sanitize|sanitise|parseInt|Number|\bint)\s*\(""",
+        RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// Whether the request value is what gets written rather than where. In
+    /// <c>fs.writeFile("notes.txt", req.body.text)</c> the path is a constant.
+    /// </summary>
+    private static bool IsWrittenRatherThanNamed(string matched) =>
+        WritesToConstantPath.IsMatch(matched);
+
+    private static readonly Regex WritesToConstantPath = PatternRule.Compile(
+        """^fs[\w.]*\.(?:writeFile|appendFile)(?:Sync)?\s*\((?:(?!path\.(?:join|resolve)\s*\()[^,(])*(?:path\.(?:join|resolve)\s*\([^)]*\)\s*)?,""");
+
+    /// <summary>
+    /// Whether an Express call names a root folder, which makes it refuse to leave that folder.
+    /// </summary>
+    private static bool SetsARoot(Match match, RuleContext context)
+    {
+        if (!match.Value.Contains("sendFile", StringComparison.Ordinal)
+            && !match.Value.Contains("download", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var end = match.Index + match.Length;
+        var rest = context.Content.AsSpan(end, Math.Min(160, context.Content.Length - end));
+        var stop = rest.IndexOf(';');
+
+        return RootOption.IsMatch(stop < 0 ? rest : rest[..stop]);
+    }
+
+    private static readonly Regex RootOption = PatternRule.Compile("""\broot\s*:""");
+
+    /// <summary>
+    /// An address from a web request fetched by the server.
+    /// </summary>
+    /// <remarks>
+    /// The whole address, as the first thing passed to the call. A request value further along,
+    /// such as an identifier added to a fixed address, cannot choose which machine is contacted.
+    /// </remarks>
+    private static PatternRule RequestAddressIsFetched { get; } = new()
+    {
+        Id = "VC-CODE-011",
+        Title = "Server fetches whatever address a web request names",
+        Severity = Severity.High,
+        UserSeverity = Severity.Medium,
+        Category = FindingCategory.CodeSafety,
+        Description =
+            "The application takes a web address from a request and fetches it from the server. The "
+            + "server can reach things the sender cannot, such as other services on its own "
+            + "network, admin pages that trust local traffic, and the cloud metadata address that "
+            + "hands out credentials. This is how a small image proxy or link preview becomes a way "
+            + "into everything behind it.",
+        Remediation =
+            "Accept an identifier and look the address up yourself, or check the host against a "
+            + "list you control. If any address has to be allowed, resolve it first, refuse private "
+            + "and local ranges, connect to the address you checked, and do not follow redirects.",
+        UserDescription =
+            "This application will fetch any web address it is told to, from the computer it runs "
+            + "on. Somebody who can reach it could use it to look at devices and services on that "
+            + "computer's own network that are not meant to be visible from outside.",
+        UserRemediation =
+            "Do not make this application reachable from the internet or run it on a network with "
+            + "devices you would not want a stranger to reach.",
+        Pattern = PatternRule.Compile(
+            $$"""
+            (?:(?<![\w$.])(?:fetch|got|needle|request|axios(?:\.(?:get|post|put|head|request))?|got\.(?:get|post|stream)|superagent\.get|https?\.(?:get|request))\s*\(\s*(?:String\s*\(\s*|decodeURIComponent\s*\(\s*|new\s+URL\s*\(\s*|\{\s*url\s*:\s*)*{{NodeRequestValue}}(?:\.\w+|\[["']\w+["']\])
+            |\b(?:requests|httpx)\.(?:get|post|put|head|request|stream)\s*\(\s*(?:url\s*=\s*)?{{PythonRequestValue}}
+            |\burlopen\s*\(\s*{{PythonRequestValue}})
+            """,
+            RegexOptions.IgnorePatternWhitespace),
+        Ignore = (match, context) =>
+            Heuristics.IsInLineComment(context, match.Index)
+            || Heuristics.IsTestOrExampleFile(context.File.RelativePath),
+        Reference = "https://owasp.org/www-community/attacks/Server_Side_Request_Forgery",
+    };
+
+    /// <summary>
+    /// A model loader told it may run code that comes with the model.
+    /// </summary>
+    /// <remarks>
+    /// Separate from VC-CODE-004 because each of these is a safety switch the library ships in
+    /// the off position. Somebody turned it on by name, usually because an error message told
+    /// them to, so there is no question of whether the pattern means what it looks like.
+    /// </remarks>
+    private static PatternRule ModelMayRunCode { get; } = new()
+    {
+        Id = "VC-CODE-012",
+        Title = "Model or index loaded with permission to run code",
+        Severity = Severity.Medium,
+        UserSeverity = Severity.Medium,
+        Category = FindingCategory.CodeSafety,
+        Description =
+            "The application loads an AI model or a saved index with the library's protection "
+            + "switched off: trust_remote_code runs Python files that arrive with the model, and "
+            + "weights_only=False or allow_dangerous_deserialization accept a format that can run "
+            + "code as it loads. Whoever controls the model file or its repository controls what "
+            + "runs, and a repository can change after you checked it.",
+        Remediation =
+            "Remove the option and use a model that does not need it, preferring safetensors files. "
+            + "If it is unavoidable, pin the exact revision you reviewed, and never load a model "
+            + "whose name or path comes from a user.",
+        UserDescription =
+            "This application downloads or opens AI model files in a way that lets those files run "
+            + "code on your computer. That is fine while the model is what its author published, and "
+            + "a problem if it is ever swapped or you load one from somewhere else.",
+        UserRemediation = "Only load models in this application from sources you trust.",
+        Pattern = PatternRule.Compile(
+            """
+            \b(?:trust_remote_code\s*=\s*True
+            |weights_only\s*=\s*False
+            |allow_dangerous_deserialization\s*=\s*True
+            |enable_unsafe_deserialization\s*\()
+            """,
+            RegexOptions.IgnorePatternWhitespace),
+        Languages = [SourceLanguage.Python],
+        Ignore = (match, context) =>
+            Heuristics.IsInLineComment(context, match.Index)
+            || Heuristics.IsTestOrExampleFile(context.File.RelativePath),
+        Reference = "https://cwe.mitre.org/data/definitions/502.html",
     };
 }

@@ -375,13 +375,17 @@ public static class MaliciousBehaviourRules
             "Do not run this application. If you already have, treat the machine as needing a "
             + "proper malware scan by something built for it, and change passwords from a "
             + "different device.",
+        // The lookahead after iex is for syntax highlighters. PowerShell's aliases are listed in
+        // alphabetical order in Prism, CodeMirror and highlight.js alike, so iex is followed by
+        // ihy or ii, with irm a few words on, and that read as piping a download into a shell.
+        // Obsidian was given "do not install" on the strength of two such lists.
         Pattern = PatternRule.Compile(
             """
             (?:certutil[^\r\n]{0,60}?-(?:urlcache|decode)
             |bitsadmin[^\r\n]{0,40}?/transfer
             |mshta[^\r\n]{0,20}?https?:
             |regsvr32[^\r\n]{0,40}?/i:\s*https?:
-            |(?:Invoke-Expression|\biex\b)[^\r\n]{0,80}?(?:DownloadString|Invoke-WebRequest|\birm\b|\bcurl\b|\bwget\b)
+            |(?:Invoke-Expression|\biex\b(?!\W{1,3}(?:ihy|ii)\b|\|\w+\|))[^\r\n]{0,80}?(?:DownloadString|Invoke-WebRequest|\birm\b|\bcurl\b|\bwget\b)
             |(?:curl|wget)[^\r\n|]{0,120}?\|\s*(?:ba)?sh\b)
             """,
             RegexOptions.IgnoreCase | RegexOptions.IgnorePatternWhitespace),

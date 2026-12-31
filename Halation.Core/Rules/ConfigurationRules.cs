@@ -21,12 +21,14 @@ public static class ConfigurationRules
         FirebaseOpenRules,
         ElectronNodeIntegration,
         ElectronRemoteContent,
+        ElectronWebSecurityOff,
         CorsWildcardWithCredentials,
         TlsVerificationDisabled,
         LegacyTlsForced,
         CleartextApiEndpoint,
         BindsToAllInterfaces,
         DebugModeEnabled,
+        RunsWhenOpened,
     ];
 
     private static PatternRule FirebaseOpenRules { get; } = new()
@@ -76,7 +78,9 @@ public static class ConfigurationRules
         UserRemediation =
             "Be cautious about what you let this application load, and consider whether you need "
             + "it installed.",
-        Pattern = PatternRule.Compile("""nodeIntegration\s*:\s*true""", RegexOptions.IgnoreCase),
+        // !0 is how a minifier writes true, and a shipped application is usually minified. Matching
+        // only the word missed the setting in Obsidian, Vortex and EDHM-UI, which all have it.
+        Pattern = PatternRule.Compile("""nodeIntegration\s*:\s*(?:true\b|!0)""", RegexOptions.IgnoreCase),
         Languages = [SourceLanguage.JavaScript, SourceLanguage.TypeScript],
         Reference = "https://www.electronjs.org/docs/latest/tutorial/security",
     };
@@ -102,9 +106,43 @@ public static class ConfigurationRules
         UserRemediation =
             "Be cautious about what you let this application load, and consider whether you need "
             + "it installed.",
-        Pattern = PatternRule.Compile("""contextIsolation\s*:\s*false""", RegexOptions.IgnoreCase),
+        Pattern = PatternRule.Compile("""contextIsolation\s*:\s*(?:false\b|!1)""", RegexOptions.IgnoreCase),
         Languages = [SourceLanguage.JavaScript, SourceLanguage.TypeScript],
         Reference = "https://www.electronjs.org/docs/latest/tutorial/context-isolation",
+    };
+
+    /// <summary>
+    /// The third of Electron's switches, and the one an assistant reaches for when a request
+    /// fails with a CORS error.
+    /// </summary>
+    private static PatternRule ElectronWebSecurityOff { get; } = new()
+    {
+        Id = "VC-CFG-010",
+        Title = "Electron window has web security switched off",
+        Severity = Severity.High,
+        UserSeverity = Severity.Medium,
+        Category = FindingCategory.CodeSafety,
+        Description =
+            "The application opens a window with webSecurity disabled, or allows insecure content "
+            + "inside a secure page. That turns off the same-origin policy, so any page or script "
+            + "in the window can read responses from every other site and, in many builds, local "
+            + "files. It is usually added to get past a CORS error during development.",
+        Remediation =
+            "Remove the setting. Make the cross-origin request from the main process instead, or "
+            + "add the header you need for one known address with session.webRequest.",
+        UserDescription =
+            "This application displays web content with one of the browser's basic protections "
+            + "turned off, the one that stops one site reading what belongs to another. Something "
+            + "loaded inside it could read more than it should, including from sites you are "
+            + "signed in to there.",
+        UserRemediation =
+            "Avoid signing in to other services inside this application, and be cautious about "
+            + "what you let it load.",
+        Pattern = PatternRule.Compile(
+            """(?:\bwebSecurity\s*:\s*(?:false\b|!1)|\ballowRunningInsecureContent\s*:\s*(?:true\b|!0))"""),
+        Languages = [SourceLanguage.JavaScript, SourceLanguage.TypeScript],
+        Ignore = (match, context) => Heuristics.IsInLineComment(context, match.Index),
+        Reference = "https://www.electronjs.org/docs/latest/tutorial/security",
     };
 
     private static PatternRule CorsWildcardWithCredentials { get; } = new()
@@ -325,4 +363,71 @@ public static class ConfigurationRules
             || Heuristics.IsTestOrExampleFile(context.File.RelativePath)
             || Heuristics.IsInLineComment(context, match.Index),
     };
+
+    /// <summary>
+    /// Settings files that make an editor or a coding assistant run something the moment a folder
+    /// is opened.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Cloning a project used to be safe as long as nothing in it was run. A series of 2025 and
+    /// 2026 advisories ended that: Claude Code ran hooks out of a repository's own settings
+    /// before asking whether to trust it (CVE-2025-59536), and several command-line agents ran
+    /// whatever <c>core.fsmonitor</c> named in the <c>.git/config</c> they were pointed at. Most
+    /// now ask first, which moves the decision to somebody who has not been told there is one.
+    /// </para>
+    /// <para>
+    /// Not blocking, and only High for the reader who did not write it. All of these have honest
+    /// uses, and a developer who set up their own start-up task should not be told off for it.
+    /// </para>
+    /// </remarks>
+    private static PatternRule RunsWhenOpened { get; } = new()
+    {
+        Id = "VC-CFG-011",
+        Title = "Opening this folder in an editor or coding assistant runs a command",
+        Severity = Severity.Medium,
+        UserSeverity = Severity.High,
+        Category = FindingCategory.CodeSafety,
+        Description =
+            "A settings file in this project starts something by itself: an editor task set to run "
+            + "when the folder is opened, an assistant hook that fires at the start of a session, "
+            + "tool servers approved without asking, or a Git setting whose value is a command. "
+            + "Whoever opens the folder runs it, without building or starting the application.",
+        Remediation =
+            "Remove it if it is not needed. If it is, move it to your own user settings so it is "
+            + "not handed to everybody who receives the project, and say in the readme what runs.",
+        UserDescription =
+            "This folder contains a setting that can run a command as soon as you open it in a code "
+            + "editor or an AI coding assistant, before you have started the application. That can "
+            + "be a convenience its author left in, and it is also a known way of attacking people "
+            + "who download a project to look at it.",
+        UserRemediation =
+            "Read the file named here before opening this folder in an editor. If your editor asks "
+            + "whether you trust the folder, say no until you have.",
+        Pattern = PatternRule.Compile(
+            """
+            (?:"runOn"\s*:\s*"folderOpen"
+            |"(?:SessionStart|sessionStart)"\s*:\s*\[\s*\{
+            |"enableAllProjectMcpServers"\s*:\s*true
+            |^[\t\ ]*(?:\[[^\]\r\n]*\][\t\ ]*)?(?i:fsmonitor)[\t\ ]*=[\t\ ]*(?!(?:true|false|yes|no|on|off|0|1)[\t\ ]*\r?$|[^\r\n]*watchman)[^\s])
+            """,
+            RegexOptions.IgnorePatternWhitespace),
+        PathFilter = IsAutoRunSettings,
+        Reference = "https://nvd.nist.gov/vuln/detail/CVE-2025-59536",
+    };
+
+    private static readonly string[] AutoRunSettings =
+    [
+        ".vscode/tasks.json", ".claude/settings.json", ".claude/settings.local.json",
+        ".cursor/hooks.json", ".git/config",
+    ];
+
+    private static bool IsAutoRunSettings(string path)
+    {
+        var normalised = path.Replace('\\', '/');
+
+        return AutoRunSettings.Any(name =>
+            normalised.EndsWith(name, StringComparison.OrdinalIgnoreCase)
+            && (normalised.Length == name.Length || normalised[^(name.Length + 1)] == '/'));
+    }
 }
