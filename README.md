@@ -152,7 +152,7 @@ worked out from anything weaker than that record.
 
 **Flaws already being used in attacks are marked.** When something matches, Halation downloads
 CISA's list of exploited vulnerabilities and marks the ones on it. They go to the top of their
-severity and the score is left alone.
+severity and the score is left alone. The list comes from CISA's own GitHub account.
 
 What is sent: the package names and versions the application declares, and nothing else. No
 source, no file contents, nothing identifying you or the artifact. The CISA list is downloaded
