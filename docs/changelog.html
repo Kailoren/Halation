@@ -79,6 +79,62 @@
 
     <div class="release reveal">
       <div class="release__head">
+        <h2 class="release__version">0.1.12</h2>
+        <span class="release__date">31 December 2026</span>
+      </div>
+      <p>
+        Checks drawn from what has been going wrong lately: hijacked packages, flaws already
+        being attacked, and the browser inside every Electron app.
+      </p>
+      <ul>
+        <li>
+          <strong>The bundled .NET runtime is updated to 10.0.16.</strong> Six advisories have
+          been published against the 10.0.15 runtime inside 0.1.11, one of them critical, and
+          scanning that download now scores it 28 out of 100. Some are in reading zip and JSON
+          files, which Halation does with whatever it is given, so this update is worth taking.
+        </li>
+        <li>
+          <strong>A hijacked package is called malware.</strong> Releases on public record as
+          malicious used to come out as a medium with "a known vulnerability". They are now
+          critical, advise against installing, and say what to do if one was already installed.
+        </li>
+        <li>
+          <strong>Flaws used in real attacks are marked</strong>, from CISA's public list, and
+          come first within their severity.
+        </li>
+        <li>
+          <strong>The Electron version is checked.</strong> It is read out of the application's
+          launcher, because nothing else in a packaged app names it.
+        </li>
+        <li>
+          <strong>More projects have their packages read:</strong> <code>uv.lock</code>,
+          <code>bun.lock</code>, <code>pdm.lock</code>, <code>npm-shrinkwrap.json</code>, .NET
+          project files, and exact versions in a <code>package.json</code> with no lock file.
+          npm packages installed under another name are looked up by their real one.
+        </li>
+        <li>
+          <strong>Six new checks:</strong> sign-in tokens read without checking the signature,
+          file paths and addresses taken straight from a web request, AI models loaded with
+          permission to run code, Electron windows with web security off, and settings that run a
+          command when a folder is opened.
+        </li>
+        <li>
+          <strong>Fixed:</strong> Electron's unsafe settings were missed in minified code, which
+          is how most shipped apps write them.
+        </li>
+        <li>
+          <strong>Fixed:</strong> an app with a PowerShell syntax highlighter in it could be
+          given "do not install". Obsidian was one.
+        </li>
+        <li>
+          <strong>Fixed:</strong> a project with a lock file was told its
+          <code>package.json</code> had none.
+        </li>
+      </ul>
+    </div>
+
+    <div class="release reveal">
+      <div class="release__head">
         <h2 class="release__version">0.1.11</h2>
         <span class="release__date">21 November 2026</span>
       </div>

@@ -1,12 +1,12 @@
 {
   "generated": "from RuleEngine.DefaultRules",
-  "version": "0.1.3.0",
-  "patternRuleCount": 39,
+  "version": "0.1.12",
+  "patternRuleCount": 45,
   "families": [
     {
       "prefix": "MAL",
       "name": "Malicious behaviour",
-      "description": "Things with few honest uses in ordinary software, such as reading saved browser passwords, session cookies or cryptocurrency wallets. These are the only checks that can advise against installing on their own, which is why they are written to be certain rather than suggestive."
+      "description": "Things with few honest uses in ordinary software, such as reading saved browser passwords, session cookies or cryptocurrency wallets. Apart from a dependency on record as malware, these are the only checks that can advise against installing on their own, which is why they are written to be certain rather than suggestive."
     },
     {
       "prefix": "SEC",
@@ -31,7 +31,7 @@
     {
       "prefix": "DEP",
       "name": "Dependencies",
-      "description": "Published advisories against the exact package versions this application ships, matched at the moment of the scan rather than from a bundled list. Says nothing about how the application uses the package, so a flaw listed here may or may not be reachable in this program."
+      "description": "Published advisories against the exact package versions this application ships, matched at the moment of the scan rather than from a bundled list. Says nothing about how the application uses the package, so a flaw listed here may or may not be reachable in this program. VC-DEP-002 is the exception: it means the release itself is on record as malware, and it advises against installing."
     },
     {
       "prefix": "PKG",
@@ -382,6 +382,26 @@
       "reference": "https://www.electronjs.org/docs/latest/tutorial/context-isolation"
     },
     {
+      "id": "VC-CFG-010",
+      "family": "CFG",
+      "familyName": "Configuration",
+      "title": "Electron window has web security switched off",
+      "category": "CodeSafety",
+      "severity": "High",
+      "userSeverity": "Medium",
+      "description": "The application opens a window with webSecurity disabled, or allows insecure content inside a secure page. That turns off the same-origin policy, so any page or script in the window can read responses from every other site and, in many builds, local files. It is usually added to get past a CORS error during development.",
+      "userDescription": "This application displays web content with one of the browser's basic protections turned off, the one that stops one site reading what belongs to another. Something loaded inside it could read more than it should, including from sites you are signed in to there.",
+      "remediation": "Remove the setting. Make the cross-origin request from the main process instead, or add the header you need for one known address with session.webRequest.",
+      "userRemediation": "Avoid signing in to other services inside this application, and be cautious about what you let it load.",
+      "blocking": false,
+      "capability": false,
+      "languages": [
+        "JavaScript",
+        "TypeScript"
+      ],
+      "reference": "https://www.electronjs.org/docs/latest/tutorial/security"
+    },
+    {
       "id": "VC-CFG-004",
       "family": "CFG",
       "familyName": "Configuration",
@@ -469,6 +489,22 @@
       "remediation": "Drive the flag from configuration and default it to off, so a released build cannot start in debug mode.",
       "blocking": false,
       "capability": false
+    },
+    {
+      "id": "VC-CFG-011",
+      "family": "CFG",
+      "familyName": "Configuration",
+      "title": "Opening this folder in an editor or coding assistant runs a command",
+      "category": "CodeSafety",
+      "severity": "Medium",
+      "userSeverity": "High",
+      "description": "A settings file in this project starts something by itself: an editor task set to run when the folder is opened, an assistant hook that fires at the start of a session, tool servers approved without asking, or a Git setting whose value is a command. Whoever opens the folder runs it, without building or starting the application.",
+      "userDescription": "This folder contains a setting that can run a command as soon as you open it in a code editor or an AI coding assistant, before you have started the application. That can be a convenience its author left in, and it is also a known way of attacking people who download a project to look at it.",
+      "remediation": "Remove it if it is not needed. If it is, move it to your own user settings so it is not handed to everybody who receives the project, and say in the readme what runs.",
+      "userRemediation": "Read the file named here before opening this folder in an editor. If your editor asks whether you trust the folder, say no until you have.",
+      "blocking": false,
+      "capability": false,
+      "reference": "https://nvd.nist.gov/vuln/detail/CVE-2025-59536"
     },
     {
       "id": "VC-CODE-001",
@@ -587,6 +623,73 @@
       "userRemediation": "Do not open zip or archive files from people you do not know in this application.",
       "blocking": false,
       "capability": false
+    },
+    {
+      "id": "VC-CODE-009",
+      "family": "CODE",
+      "familyName": "Code safety",
+      "title": "Sign-in token accepted without checking its signature",
+      "category": "Auth",
+      "severity": "High",
+      "userSeverity": "Medium",
+      "description": "A JSON Web Token is decoded with signature checking switched off, or with the algorithm none allowed. The signature is the only thing that shows the server issued the token. Without it anybody can write one that says they are an administrator, and everything read from it is whatever the sender chose.",
+      "userDescription": "The application checks who you are with a kind of digital pass, and this code reads the pass without checking it is genuine. If that decides who gets in, somebody could write a pass in your name and be treated as you.",
+      "remediation": "Verify the token with the key it should be signed by, and name the algorithms you accept: jwt.decode(token, key, algorithms=[\"RS256\"]) in Python, jwt.verify with an algorithms list in Node. If you only need the header to choose a key, read just that with get_unverified_header and verify before using anything else.",
+      "userRemediation": "Avoid keeping anything private in this application until it is fixed.",
+      "blocking": false,
+      "capability": false,
+      "reference": "https://cwe.mitre.org/data/definitions/347.html"
+    },
+    {
+      "id": "VC-CODE-010",
+      "family": "CODE",
+      "familyName": "Code safety",
+      "title": "File path taken straight from a web request",
+      "category": "CodeSafety",
+      "severity": "High",
+      "userSeverity": "Medium",
+      "description": "A value from a web request, or the name a visitor gave an uploaded file, is used as part of a file path. A name such as ../../.env walks out of the intended folder, so whoever sends it can read, overwrite or delete any file the application can reach. Joining it to a folder first does not help, because the join keeps the dots.",
+      "userDescription": "This application lets whoever is talking to it choose which file it opens, without checking the choice stays in the right folder. Somebody who can reach it could read or replace files it was never meant to share.",
+      "remediation": "Resolve the finished path and check it is still inside the folder you meant before opening it. For uploads, choose the stored name yourself. Flask has send_from_directory and secure_filename for this, and Express takes a root option in sendFile.",
+      "userRemediation": "Do not make this application reachable from the internet, and avoid running it on shared or public networks.",
+      "blocking": false,
+      "capability": false,
+      "reference": "https://owasp.org/www-community/attacks/Path_Traversal"
+    },
+    {
+      "id": "VC-CODE-011",
+      "family": "CODE",
+      "familyName": "Code safety",
+      "title": "Server fetches whatever address a web request names",
+      "category": "CodeSafety",
+      "severity": "High",
+      "userSeverity": "Medium",
+      "description": "The application takes a web address from a request and fetches it from the server. The server can reach things the sender cannot, such as other services on its own network, admin pages that trust local traffic, and the cloud metadata address that hands out credentials. This is how a small image proxy or link preview becomes a way into everything behind it.",
+      "userDescription": "This application will fetch any web address it is told to, from the computer it runs on. Somebody who can reach it could use it to look at devices and services on that computer's own network that are not meant to be visible from outside.",
+      "remediation": "Accept an identifier and look the address up yourself, or check the host against a list you control. If any address has to be allowed, resolve it first, refuse private and local ranges, connect to the address you checked, and do not follow redirects.",
+      "userRemediation": "Do not make this application reachable from the internet or run it on a network with devices you would not want a stranger to reach.",
+      "blocking": false,
+      "capability": false,
+      "reference": "https://owasp.org/www-community/attacks/Server_Side_Request_Forgery"
+    },
+    {
+      "id": "VC-CODE-012",
+      "family": "CODE",
+      "familyName": "Code safety",
+      "title": "Model or index loaded with permission to run code",
+      "category": "CodeSafety",
+      "severity": "Medium",
+      "userSeverity": "Medium",
+      "description": "The application loads an AI model or a saved index with the library's protection switched off: trust_remote_code runs Python files that arrive with the model, and weights_only=False or allow_dangerous_deserialization accept a format that can run code as it loads. Whoever controls the model file or its repository controls what runs, and a repository can change after you checked it.",
+      "userDescription": "This application downloads or opens AI model files in a way that lets those files run code on your computer. That is fine while the model is what its author published, and a problem if it is ever swapped or you load one from somewhere else.",
+      "remediation": "Remove the option and use a model that does not need it, preferring safetensors files. If it is unavoidable, pin the exact revision you reviewed, and never load a model whose name or path comes from a user.",
+      "userRemediation": "Only load models in this application from sources you trust.",
+      "blocking": false,
+      "capability": false,
+      "languages": [
+        "Python"
+      ],
+      "reference": "https://cwe.mitre.org/data/definitions/502.html"
     },
     {
       "id": "VC-INPUT-001",

@@ -158,7 +158,7 @@
       <ol>
         <li><strong>Detect</strong> what kind of artifact this is.</li>
         <li><strong>Recover</strong> as much readable source from it as that kind allows.</li>
-        <li><strong>Rules</strong>: 39 pattern checks across five families over everything recovered.</li>
+        <li><strong>Rules</strong>: 45 pattern checks across five families over everything recovered.</li>
         <li><strong>Dependencies</strong>: the packages it declares, matched against published advisories.</li>
         <li><strong>Score</strong>: a band chosen by the worst finding, positioned by the rest.</li>
         <li><strong>Report</strong>: findings, capabilities, coverage, and what could not be checked.</li>
@@ -222,7 +222,7 @@
       <div class="callout">
         <span class="callout__title">An honest limit</span>
         <p>
-          <strong>33 of the 39 rules carry no language filter</strong>, so a Go or Rust file gets
+          <strong>37 of the 45 rules carry no language filter</strong>, so a Go or Rust file gets
           every secret, configuration and malicious-behaviour check. What it does not get is the
           injection rules keyed to C# and JavaScript syntax: SQL built by joining strings is
           caught in Go and missed in PHP, because PHP concatenates with <code>.</code> and the
@@ -232,9 +232,9 @@
       </div>
       <p>Dependencies are resolved from every lock format worth reading:</p>
       <ul>
-        <li><strong>npm</strong>: <code>package-lock.json</code>, <code>yarn.lock</code> (classic and Berry), <code>pnpm-lock.yaml</code>, and vendored <code>node_modules</code> manifests</li>
+        <li><strong>npm</strong>: <code>package-lock.json</code>, <code>yarn.lock</code> (classic and Berry), <code>pnpm-lock.yaml</code>, <code>bun.lock</code>, <code>npm-shrinkwrap.json</code>, and vendored <code>node_modules</code> manifests</li>
         <li><strong>NuGet</strong>: <code>*.deps.json</code>, <code>packages.lock.json</code></li>
-        <li><strong>PyPI</strong>: <code>requirements.txt</code>, <code>Pipfile.lock</code>, <code>poetry.lock</code></li>
+        <li><strong>PyPI</strong>: <code>requirements.txt</code>, <code>Pipfile.lock</code>, <code>poetry.lock</code>, <code>uv.lock</code>, <code>pdm.lock</code></li>
         <li><strong>Go</strong>: <code>go.sum</code></li>
         <li><strong>crates.io</strong>: <code>Cargo.lock</code></li>
         <li><strong>Packagist</strong>: <code>composer.lock</code></li>
@@ -244,7 +244,9 @@
       <p>
         A self-contained .NET application carries its own copy of the .NET runtime, which its
         <code>*.deps.json</code> names, and that runtime is checked against published advisories
-        like any other package.
+        like any other package. A packaged Electron application never names the Electron it is
+        built on, so that version is read out of the launcher and checked the same way. Flaws in
+        Chromium itself are published somewhere else and are not covered, and the report says so.
       </p>
       <p>
         A lock file is the only artifact that says what a project actually installed rather than
@@ -252,6 +254,11 @@
         one that cannot. A shipped Electron application has no lock file, so a
         <code>package.json</code> under <code>node_modules/</code> is read as the published
         manifest of the package actually present, which is better evidence than a range.
+      </p>
+      <p>
+        With no lock file, packages pinned to one exact version in <code>package.json</code>, a
+        .NET project file or <code>Directory.Packages.props</code> are still checked. The packages
+        those bring in with them are not named anywhere, and the report says so.
       </p>
     </section>
 
@@ -264,8 +271,24 @@
         to the advisory.
       </p>
       <p>
+        <strong>A package that is itself malware is reported as that.</strong> OSV also carries
+        the public record of hijacked releases. A match there is critical and advises against
+        installing, because the release was published by an attacker and usually runs as soon as
+        it is installed. It is never worked out from anything weaker than that record.
+      </p>
+      <p>
+        <strong>Flaws already being used in attacks are marked.</strong> When something matches,
+        Halation downloads
+        <a href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog">CISA's list of
+        exploited vulnerabilities</a> and marks the ones on it. They go to the top of their
+        severity. The score is left alone, because being attacked somewhere is a reason to fix
+        that one first and says nothing about whether this application can be reached.
+      </p>
+      <p>
         <strong>What is sent</strong>: the package names and versions the application declares,
         and nothing else. No source, no file contents, nothing identifying you or the artifact.
+        The CISA list is downloaded whole and compared here, so that request carries nothing
+        about the scan.
       </p>
       <p>
         <strong>This is the one part of a scan that needs a network.</strong> With no connection,
@@ -338,7 +361,8 @@
       <p>
         An explicit "do not install" comes only from specific high-confidence deterministic
         rules, never from a low score, and never from the deep pass. It is reserved for findings
-        that endanger the <em>installing user</em> (credential harvesting, wallet theft) rather
+        that endanger the <em>installing user</em> (credential harvesting, wallet theft, a package
+        on record as malware) rather
         than the developer. A leaked key is critical but never blocking.
       </p>
     </section>
@@ -443,7 +467,7 @@
       <h2>What leaves your machine</h2>
       <p>All analysis happens where the file already is. Three things can travel, and that is the whole list:</p>
       <ul>
-        <li><strong>Package names and versions</strong> to OSV.dev, to be matched against advisories. Switchable off.</li>
+        <li><strong>Package names and versions</strong> to OSV.dev, to be matched against advisories. Switchable off. If anything matches, CISA's list of exploited vulnerabilities is downloaded as well, which sends nothing.</li>
         <li><strong>A release-list request to GitHub</strong> at startup, which sends nothing about you or the machine and compares versions locally. Switchable off on the drop screen.</li>
         <li><strong>The deep pass's files</strong>, only if you tick it, only to the provider you chose.</li>
       </ul>

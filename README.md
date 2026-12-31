@@ -114,7 +114,7 @@ XML, HTML, Vue, Svelte, XAML, shell scripts and `.env` files. Go, Rust, PHP, Rub
 C, C++, Objective-C, SQL, GraphQL, Razor, Astro, Scala, Elixir, Clojure, F# and Haskell are read
 too, in a bucket with no rules written for their idioms.
 
-That last distinction matters and is worth stating plainly. **33 of the 39 rules carry no
+That last distinction matters and is worth stating plainly. **37 of the 45 rules carry no
 language filter**, so a Go or Rust file gets every secret, configuration and malicious-behaviour
 check. What it does not get is the injection rules keyed to C# and JavaScript syntax: SQL built
 by joining strings is caught in Go, and missed in PHP, because PHP concatenates with `.` and the
@@ -124,12 +124,20 @@ A compiled native binary remains unreadable, whatever produced it. A Go or Rust 
 nothing to decompile, and the report says so rather than reporting an empty result.
 
 Dependencies are resolved from `package-lock.json`, `yarn.lock` (classic and Berry),
-`pnpm-lock.yaml`, vendored `node_modules` manifests, `*.deps.json`, `packages.lock.json`,
-`requirements.txt`, `Pipfile.lock`, `go.sum`, `Cargo.lock`, `poetry.lock`, `composer.lock`,
-`Gemfile.lock` and `gradle.lockfile`, covering npm, NuGet, PyPI, Go, crates.io, Packagist,
-RubyGems and Maven. A
-lock file is the only artifact that says what a project actually installed rather than what it
-asked for, which is the difference between a dependency that can be checked and one that cannot.
+`pnpm-lock.yaml`, `bun.lock`, `npm-shrinkwrap.json`, vendored `node_modules` manifests,
+`*.deps.json`, `packages.lock.json`, `requirements.txt`, `Pipfile.lock`, `uv.lock`, `pdm.lock`,
+`poetry.lock`, `go.sum`, `Cargo.lock`, `composer.lock`, `Gemfile.lock` and `gradle.lockfile`,
+covering npm, NuGet, PyPI, Go, crates.io, Packagist, RubyGems and Maven. A lock file is the only
+artifact that says what a project actually installed rather than what it asked for, which is the
+difference between a dependency that can be checked and one that cannot.
+
+With no lock file, packages pinned to one exact version in `package.json`, a .NET project file or
+`Directory.Packages.props` are still checked. The packages those bring in with them are not named
+anywhere, and the report says so.
+
+A packaged Electron application never says which Electron it is built on, so Halation reads the
+version out of the launcher and checks that too. Flaws in Chromium itself are published somewhere
+else and are not covered, which the report also says.
 
 ## Dependency checks
 
@@ -138,8 +146,17 @@ so Halation checks them against [OSV.dev](https://osv.dev) **at the moment you s
 vulnerability database bundled into a release is out of date the day it ships, and findings
 cite CVE identifiers and link through to the NVD entry.
 
+**A package that is itself malware is reported as that.** OSV also carries the public record of
+hijacked releases, and a match there is critical and advises against installing. It is never
+worked out from anything weaker than that record.
+
+**Flaws already being used in attacks are marked.** When something matches, Halation downloads
+CISA's list of exploited vulnerabilities and marks the ones on it. They go to the top of their
+severity and the score is left alone.
+
 What is sent: the package names and versions the application declares, and nothing else. No
-source, no file contents, nothing identifying you or the artifact.
+source, no file contents, nothing identifying you or the artifact. The CISA list is downloaded
+whole and compared here, so that request carries nothing about the scan.
 
 **This is the one part of a scan that needs a network.** With no connection, dependencies are
 not checked and the report says so rather than reporting no known vulnerabilities. There is no
